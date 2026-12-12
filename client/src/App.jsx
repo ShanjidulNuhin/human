@@ -244,7 +244,12 @@ export default function App() {
     if (last.id !== lastSeenMsgIdRef.current) {
       lastSeenMsgIdRef.current = last.id;
       if (last.sender === 'user' || isNearBottomRef.current) {
-        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        const el = chatListRef.current;
+        if (el) {
+          requestAnimationFrame(() => {
+            el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+          });
+        }
       }
     }
 
@@ -494,6 +499,8 @@ export default function App() {
     snapshot.frontImages.length > 0 &&
     human?.activity !== 'typing' &&
     human?.activity !== 'moving_mouse';
+  const hasDockedImages =
+    Array.isArray(snapshot?.dockedImages) && snapshot.dockedImages.length > 0;
 
   return (
     <div className="app-shell">
@@ -555,7 +562,7 @@ export default function App() {
 
       <div className="main-grid">
         {/* LEFT COLUMN: Avatar, Biological Drives, Personality */}
-        <div className="col scroll-y">
+        <div className="col">
           <div className="card">
             <div className="avatar-box">
               <Avatar
@@ -756,17 +763,15 @@ export default function App() {
                             onClick={() => openLightboxFromGallery(snapshot.frontImages, idx)}
                             title="Click to view in big screen"
                           >
-                            <div className="front-image-frame">
-                              <img
-                                src={img.thumbUrl || img.url}
-                                alt={img.title || 'Image'}
-                                className="front-image-el"
-                              />
-                            </div>
+                            <img
+                              src={img.thumbUrl || img.url}
+                              alt={img.title || 'Image'}
+                              className="front-image-el"
+                            />
                           </button>
                           <div className="front-image-footer">
                             <span className="front-image-caption" title={img.title || 'Image'}>
-                              {img.title || `Image ${idx + 1}`}
+                              {idx + 1}. {img.title || `Image ${idx + 1}`}
                             </span>
                             <button
                               type="button"
@@ -787,7 +792,7 @@ export default function App() {
           </div>
 
           {/* Exact under the screen: Left = Previous Images shelf, Right = Inner Monologue */}
-          <div className="under-screen-row">
+          <div className={`under-screen-row ${hasDockedImages ? 'has-docked' : ''}`}>
             {Array.isArray(snapshot?.dockedImages) && snapshot.dockedImages.length > 0 && (
               <div className="card docked-images-card">
                 <div className="card-header" style={{ marginBottom: 6 }}>
@@ -819,22 +824,27 @@ export default function App() {
                           className="docked-image-thumb"
                         />
                       </button>
-                      <button
-                        type="button"
-                        className="docked-dl-btn"
-                        onClick={() => downloadSingleImage(img, idx)}
-                        title="Download this image"
-                        aria-label={`Download ${img.title || `Previous image ${idx + 1}`}`}
-                      >
-                        <Download size={11} />
-                      </button>
+                      <div className="docked-image-footer">
+                        <span className="docked-image-caption" title={img.title || `Previous image ${idx + 1}`}>
+                          {idx + 1}. {img.title || `Image ${idx + 1}`}
+                        </span>
+                        <button
+                          type="button"
+                          className="image-dl-btn"
+                          onClick={() => downloadSingleImage(img, idx)}
+                          title="Download this image"
+                          aria-label={`Download ${img.title || `Previous image ${idx + 1}`}`}
+                        >
+                          <Download size={12} />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
               </div>
             )}
 
-            <div className="card" style={{ flex: 1, minWidth: 0 }}>
+            <div className="card monologue-card">
               <div className="card-header">
                 <span>Inner Monologue & Thought Stream</span>
                 <Brain size={14} />
