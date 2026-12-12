@@ -7,6 +7,8 @@
  * "give me 10 more" stay 100% locked onto the requested subject.
  */
 
+import { damerauLevenshtein, normalizeUserIntentText } from './languageService.js';
+
 const MIN_PREFERRED_HD_WIDTH = 1200;
 const MIN_ACCEPTABLE_WIDTH = 640;
 
@@ -42,11 +44,28 @@ function computeRelevanceScore(textToCheck, query) {
   const tokens = getQueryTokens(query);
   if (tokens.length === 0) return 1;
   const hay = String(textToCheck || '').toLowerCase();
+  const hayWords = hay.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
   let matched = 0;
   for (const tok of tokens) {
-    if (hay.includes(tok)) matched += 1;
+    if (hay.includes(tok)) {
+      matched += 1;
+    } else if (tok.length >= 4 && hayWords.some((hw) => Math.abs(hw.length - tok.length) <= 1 && damerauLevenshtein(tok, hw) <= 1)) {
+      matched += 0.9;
+    }
   }
   return matched / tokens.length;
+}
+
+async function fetchSpellingSuggestion(query) {
+  try {
+    const url =
+      `https://en.wikipedia.org/w/api.php?action=query&list=search` +
+      `&srsearch=${encodeURIComponent(query)}&srinfo=suggestion&srlimit=1&format=json&origin=*`;
+    const data = await fetchJsonWithTimeout(url, 3500);
+    return data?.query?.searchinfo?.suggestion || data?.query?.search?.[0]?.title || null;
+  } catch {
+    return null;
+  }
 }
 
 function toTitleCaseUnderscore(query) {
@@ -304,7 +323,7 @@ export async function searchImages(
   { limit = 1, excludeUrls = [], pageOffset = 0, useNetwork = true } = {}
 ) {
   const targetCount = Math.max(1, Math.min(25, Number(limit) || 1));
-  const cleanQuery = String(query || 'beautiful nature').trim();
+  let cleanQuery = normalizeUserIntentText(query || 'beautiful nature') || 'beautiful nature';
   const excludedSet = new Set(Array.isArray(excludeUrls) ? excludeUrls : Array.from(excludeUrls || []));
   const collected = [];
 
@@ -320,6 +339,24 @@ export async function searchImages(
     for (const res of settled) {
       if (res.status === 'fulfilled' && Array.isArray(res.value)) {
         collected.push(...res.value);
+      }
+    }
+
+    // If user misspelled entity name (e.g. "albrt einstin", "sadie sinnk") and zero images found, auto-correct via Wikipedia suggestion
+    if (collected.length === 0) {
+      const suggestion = await fetchSpellingSuggestion(cleanQuery);
+      if (suggestion && suggestion.toLowerCase() !== cleanQuery.toLowerCase()) {
+        cleanQuery = suggestion;
+        const retrySettled = await Promise.allSettled([
+          searchWikimediaImages(cleanQuery, fetchTarget, commonsOffset),
+          searchWikipediaPageImages(cleanQuery, fetchTarget),
+          searchOpenverseImages(cleanQuery, fetchTarget, wikiPage),
+        ]);
+        for (const res of retrySettled) {
+          if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+            collected.push(...res.value);
+          }
+        }
       }
     }
   }

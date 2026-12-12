@@ -1,4 +1,5 @@
 import { extractRequestedCount } from './knowledgeService.js';
+import { normalizeUserIntentText } from './languageService.js';
 
 /**
  * Pluggable AI Brain Adapter
@@ -73,6 +74,7 @@ Current mood: ${emotions.mood}, Energy: ${Math.round(drives.energy * 100)}%, Foc
 Personality (0..1): Openness ${personality.openness}, Conscientiousness ${personality.conscientiousness}, Extraversion ${personality.extraversion}, Agreeableness ${personality.agreeableness}.
 Relevant memories:\n${memSummary || '(none yet)'}
 Active browser tab: ${browserSnapshot.activeTab.title} (${browserSnapshot.activeTab.url}).
+Language & typo rule: Understand ANY human language and tolerate any user spelling mistakes or typos seamlessly. Always reply in the same language the user used.
 
 Respond ONLY with valid JSON matching:
 {
@@ -158,7 +160,7 @@ Respond ONLY with valid JSON matching:
    * Built-in zero-dependency human persona & planner
    */
   heuristicPlan({ userMessage, stateSnapshot, memories, recentChat = [], topicContext = null }) {
-    const text = userMessage.trim();
+    const text = normalizeUserIntentText(userMessage);
     const lower = text.toLowerCase();
     const { personality, drives, emotions, time } = stateSnapshot;
     const mood = emotions.mood;
@@ -295,11 +297,14 @@ Respond ONLY with valid JSON matching:
       const { count: imgCount } = extractRequestedCount(text, 1);
 
       let query = text
-        .replace(/^(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)?(?:give\s+me|show\s+me|send\s+me|find\s+me|get\s+me|search(?:\s+for)?|google|find|fetch|bring)\s+/i, '')
+        .replace(/\b(?:please|can\s+you|could\s+you|would\s+you|i\s+want|i\s+need)\b/gi, ' ')
+        .replace(/\b(?:give\s+me|show\s+me|send\s+me|find\s+me|get\s+me|search(?:\s+for)?|google|find|fetch|bring)\b/gi, ' ')
         .replace(/\b\d{1,2}\b/g, ' ')
         .replace(/\b(?:more|another|other|different|next|some|the|an?|latest|recent|new|fresh|hd|high\s+quality)\b/gi, ' ')
         .replace(/\b(?:images?|photos?|pictures?|pics?|wallpapers?)\b(?:\s+(?:of|for|about))?/gi, ' ')
-        .replace(/\b(?:from\s+google|on\s+google|in\s+google)\b/gi, '')
+        .replace(/\b(?:from\s+google|on\s+google|in\s+google)\b/gi, ' ')
+        .replace(/^\s*(?:want|need|me|my|to|for|of|about)\s+/i, '')
+        .replace(/\s+(?:me|my|to|for|of|about)\s*$/i, '')
         .replace(/\s+/g, ' ')
         .trim()
         .replace(/[.!?]+$/, '');

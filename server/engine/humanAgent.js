@@ -9,6 +9,11 @@ import { searchAcademicPapers } from './researchService.js';
 import { searchImages } from './imageService.js';
 import { lookupKnowledge, parseKnowledgeQuery } from './knowledgeService.js';
 import {
+  extractNumberValue,
+  localizeReplyText,
+  understandUserInput,
+} from './languageService.js';
+import {
   calculateReadingDelayMs,
   generateHumanMousePath,
   generateHumanTypingPlan,
@@ -43,6 +48,7 @@ export class HumanAgent extends EventEmitter {
     this.topicContext = { topic: null, kind: null, shownImageUrls: [], imagePage: 0 };
     this.frontImages = [];
     this.dockedImages = [];
+    this.lastUserLanguage = 'en';
 
     this.hydrateFromSession(this.chatStore.getActiveSession());
 
@@ -224,90 +230,102 @@ export class HumanAgent extends EventEmitter {
     this.state.activity = 'thinking';
     this.broadcastState();
 
+    const understood = await understandUserInput(clean);
+    const normalizedClean = understood.normalizedText || clean;
+    this.lastUserLanguage = understood.detectedLang || 'en';
+    const userLang = this.lastUserLanguage;
+
     // Multi-turn conversational research flow
     if (this.researchDialog?.step === 'confirm_help') {
-      if (/^(yes|confirm|confirmed|yeah|yep|yup|sure|ok|okay|please|y|of course|definitely)\b/i.test(clean)) {
+      if (/^(yes|confirm|confirmed|yeah|yep|yup|sure|ok|okay|please|y|of course|definitely)\b/i.test(normalizedClean)) {
         this.researchDialog = { step: 'awaiting_topic' };
         this.state.activity = 'awake_idle';
-        const replyMsg = this.addChatMessage(
-          'human',
-          'Awesome! What research topic would you like me to look into?'
+        const replyText = await localizeReplyText(
+          'Awesome! What research topic would you like me to look into?',
+          userLang
         );
+        const replyMsg = this.addChatMessage('human', replyText);
         this.broadcastState();
         return { reply: replyMsg, researchDialog: this.researchDialog };
       }
 
-      if (/^(no|nope|nah|not now|n|cancel|nevermind)\b/i.test(clean)) {
+      if (/^(no|nope|nah|not now|n|cancel|nevermind)\b/i.test(normalizedClean)) {
         this.researchDialog = null;
         this.pendingResearch = null;
         this.state.activity = 'awake_idle';
-        const replyMsg = this.addChatMessage('human', 'Tell me how can I help you?');
+        const replyText = await localizeReplyText('Tell me how can I help you?', userLang);
+        const replyMsg = this.addChatMessage('human', replyText);
         this.broadcastState();
         return { reply: replyMsg, researchDialog: null };
       }
 
       // If they answered with something else, gently ask yes/confirm or no
       this.state.activity = 'awake_idle';
-      const replyMsg = this.addChatMessage(
-        'human',
-        'Just say yes or confirm if you want me to help you for research, or no if you need something else!'
+      const replyText = await localizeReplyText(
+        'Just say yes or confirm if you want me to help you for research, or no if you need something else!',
+        userLang
       );
+      const replyMsg = this.addChatMessage('human', replyText);
       this.broadcastState();
       return { reply: replyMsg, researchDialog: this.researchDialog };
     }
 
     if (this.researchDialog?.step === 'awaiting_topic') {
-      if (/^(cancel|stop|nevermind|no)$/i.test(clean)) {
+      if (/^(cancel|stop|nevermind|no)$/i.test(normalizedClean)) {
         this.researchDialog = null;
         this.pendingResearch = null;
         this.state.activity = 'awake_idle';
-        const replyMsg = this.addChatMessage('human', 'Tell me how can I help you?');
+        const replyText = await localizeReplyText('Tell me how can I help you?', userLang);
+        const replyMsg = this.addChatMessage('human', replyText);
         this.broadcastState();
         return { reply: replyMsg, cancelled: true };
       }
 
-      const topic = clean.replace(/[.!?]+$/, '');
+      const topic = normalizedClean.replace(/[.!?]+$/, '');
       this.pendingResearch = { topic };
       this.researchDialog = { step: 'awaiting_count', topic };
       this.state.activity = 'awake_idle';
       this.addThought(`Got research topic "${topic}". Asking how many papers (1-10) to review.`, 'reasoning');
-      const replyMsg = this.addChatMessage(
-        'human',
-        `Got it — "${topic}" sounds interesting. How many papers you want me to review? (Minimum 1, maximum 10)`
+      const replyText = await localizeReplyText(
+        `Got it — "${topic}" sounds interesting. How many papers you want me to review? (Minimum 1, maximum 10)`,
+        userLang
       );
+      const replyMsg = this.addChatMessage('human', replyText);
       this.broadcastState();
       return { reply: replyMsg, awaitingCount: true, topic };
     }
 
     // If awaiting paper count (1-10) for a pending research topic
     if (this.pendingResearch || this.researchDialog?.step === 'awaiting_count') {
-      if (/^(cancel|stop|nevermind|no)$/i.test(clean)) {
+      if (/^(cancel|stop|nevermind|no)$/i.test(normalizedClean)) {
         this.pendingResearch = null;
         this.researchDialog = null;
         this.state.activity = 'awake_idle';
-        const replyMsg = this.addChatMessage('human', 'Okay, no problem. Tell me how can I help you?');
+        const replyText = await localizeReplyText('Okay, no problem. Tell me how can I help you?', userLang);
+        const replyMsg = this.addChatMessage('human', replyText);
         this.broadcastState();
         return { reply: replyMsg, cancelled: true };
       }
 
-      const numMatch = clean.match(/-?\d+/);
-      if (!numMatch) {
+      const count = extractNumberValue(normalizedClean);
+      if (count === null) {
         this.state.activity = 'awake_idle';
-        const replyMsg = this.addChatMessage(
-          'human',
-          'Please enter a number between 1 and 10 (minimum 1, maximum 10). How many papers you want me to review?'
+        const replyText = await localizeReplyText(
+          'Please enter a number between 1 and 10 (minimum 1, maximum 10). How many papers you want me to review?',
+          userLang
         );
+        const replyMsg = this.addChatMessage('human', replyText);
         this.broadcastState();
         return { reply: replyMsg, awaitingCount: true };
       }
 
-      const count = parseInt(numMatch[0], 10);
       if (Number.isNaN(count) || count < 1 || count > 10) {
         this.state.activity = 'awake_idle';
-        const replyMsg = this.addChatMessage(
-          'human',
-          'Minimum is 1 and maximum is 10 papers. Please enter a number from 1 to 10.'
+        const replyText = await localizeReplyText(
+          'Minimum is 1 and maximum is 10 papers. Please enter a number from 1 to 10.',
+          userLang
         );
+        const replyMsg = this.addChatMessage('human', replyText);
         this.broadcastState();
         return { reply: replyMsg, awaitingCount: true };
       }
@@ -316,10 +334,11 @@ export class HumanAgent extends EventEmitter {
       this.pendingResearch = null;
       this.researchDialog = null;
       this.addThought(`Starting search on "${topic}" to review ${count} unreviewed paper(s).`, 'reasoning');
-      const replyMsg = this.addChatMessage(
-        'human',
-        `Searching for "${topic}" and reviewing ${count} new paper${count > 1 ? 's' : ''} (skipping any already-reviewed papers).`
+      const replyText = await localizeReplyText(
+        `Searching for "${topic}" and reviewing ${count} new paper${count > 1 ? 's' : ''} (skipping any already-reviewed papers).`,
+        userLang
       );
+      const replyMsg = this.addChatMessage('human', replyText);
       this.enqueueActions(
         [
           { type: 'search_and_read', query: topic, paperCount: count, saveStructuredNotes: true },
@@ -331,9 +350,9 @@ export class HumanAgent extends EventEmitter {
       return { reply: replyMsg, startedResearch: { topic, count } };
     }
 
-    const memories = this.memory.recall(clean, 6);
+    const memories = this.memory.recall(normalizedClean, 6);
     const plan = await this.brain.thinkAndPlan({
-      userMessage: clean,
+      userMessage: this.brain.provider === 'heuristic' ? normalizedClean : clean,
       stateSnapshot: this.state.getSnapshot(),
       memories,
       browserSnapshot: this.browser.getSnapshot(),
@@ -364,10 +383,14 @@ export class HumanAgent extends EventEmitter {
 
     // Simulate natural human reading/formulation pause before replying
     await sleep(320 + Math.random() * 420);
-    const replyMsg = this.addChatMessage('human', plan.reply);
+    const localizedPlanReply =
+      this.brain.provider === 'heuristic'
+        ? await localizeReplyText(plan.reply, userLang)
+        : plan.reply;
+    const replyMsg = this.addChatMessage('human', localizedPlanReply);
 
     if (plan.actions && plan.actions.length > 0) {
-      this.enqueueActions(plan.actions, clean);
+      this.enqueueActions(plan.actions, normalizedClean);
     } else {
       this.state.activity = 'awake_idle';
       this.memory.addEpisode({
@@ -574,12 +597,13 @@ export class HumanAgent extends EventEmitter {
     this.broadcastState();
     await sleep(320);
 
-    this.addChatMessage(
-      'human',
+    const fetchMsg = await localizeReplyText(
       `Here ${imgData.images.length > 1 ? `are ${imgData.images.length}` : 'is'} ${isMore ? 'more ' : ''}HD ${
         imgData.images.length > 1 ? 'images' : 'image'
-      } of "${cleanQuery}" — shown on the front screen!`
+      } of "${cleanQuery}" — shown on the front screen!`,
+      this.lastUserLanguage
     );
+    this.addChatMessage('human', fetchMsg);
     this.state.applyEvent('discovery', 0.6);
     this.broadcastState();
   }
@@ -631,13 +655,15 @@ export class HumanAgent extends EventEmitter {
           : `${result.subject}:`;
         parts.push(`${heading}\n${result.items.map((item, i) => `${i + 1}. ${item}`).join('\n')}`);
       }
-      this.addChatMessage('human', parts.join('\n\n'));
+      const localizedKnowledge = await localizeReplyText(parts.join('\n\n'), this.lastUserLanguage);
+      this.addChatMessage('human', localizedKnowledge);
       this.state.applyEvent('discovery', 0.7);
     } else {
-      this.addChatMessage(
-        'human',
-        `I couldn't reach Wikipedia/web lookup right now, so I set up a Google Search for "${query}" in the browser viewport — click "Google Search ↗" there to open it directly!`
+      const offlineMsg = await localizeReplyText(
+        `I couldn't reach Wikipedia/web lookup right now, so I set up a Google Search for "${query}" in the browser viewport — click "Google Search ↗" there to open it directly!`,
+        this.lastUserLanguage
       );
+      this.addChatMessage('human', offlineMsg);
     }
     this.broadcastState();
   }
@@ -664,10 +690,11 @@ export class HumanAgent extends EventEmitter {
     if (first) {
       await this.humanMoveAndClick(`result:${first.id}`);
     }
-    this.addChatMessage(
-      'human',
-      `I searched Google for "${query}". You can click "Open Paper Site ↗" or "Google Web Search ↗" in the browser viewport to open it directly on Google!`
+    const googleReply = await localizeReplyText(
+      `I searched Google for "${query}". You can click "Open Paper Site ↗" or "Google Web Search ↗" in the browser viewport to open it directly on Google!`,
+      this.lastUserLanguage
     );
+    this.addChatMessage('human', googleReply);
     this.broadcastState();
   }
 

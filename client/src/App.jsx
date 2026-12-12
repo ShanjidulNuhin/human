@@ -40,10 +40,23 @@ const QUICK_TASKS = [
 const MALE_VOICE_RE = /\b(david|mark|guy|daniel|alex|fred|george|james|ryan|thomas|oliver|male)\b/i;
 const FEMALE_VOICE_RE = /\b(zira|aria|jenny|samantha|victoria|karen|susan|hazel|libby|sonia|natasha|female)\b/i;
 
-function pickVoiceByGender(voices, gender) {
+function detectSpeechLang(text = '') {
+  if (/[\u0980-\u09FF]/.test(text)) return 'bn';
+  if (/[\u0900-\u097F]/.test(text)) return 'hi';
+  if (/[\u0600-\u06FF]/.test(text)) return 'ar';
+  if (/[\u3040-\u30FF]/.test(text)) return 'ja';
+  if (/[\uAC00-\uD7AF]/.test(text)) return 'ko';
+  if (/[\u4E00-\u9FFF]/.test(text)) return 'zh';
+  if (/[\u0400-\u04FF]/.test(text)) return 'ru';
+  return 'en';
+}
+
+function pickVoiceByGender(voices, gender, text = '') {
   if (!voices || voices.length === 0) return null;
+  const targetLang = detectSpeechLang(text);
+  const langVoices = voices.filter((v) => new RegExp(`^${targetLang}`, 'i').test(v.lang));
   const englishVoices = voices.filter((v) => /^en/i.test(v.lang));
-  const pool = englishVoices.length > 0 ? englishVoices : voices;
+  const pool = langVoices.length > 0 ? langVoices : englishVoices.length > 0 ? englishVoices : voices;
   const matcher = gender === 'male' ? MALE_VOICE_RE : FEMALE_VOICE_RE;
   const match = pool.find((v) => matcher.test(v.name));
   if (match) return match;
@@ -217,8 +230,11 @@ export default function App() {
     const gender = genderOverride || snapshot?.human?.personality?.voiceGender || 'female';
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
-    const selectedVoice = pickVoiceByGender(voices, gender);
-    if (selectedVoice) utter.voice = selectedVoice;
+    const selectedVoice = pickVoiceByGender(voices, gender, text);
+    if (selectedVoice) {
+      utter.voice = selectedVoice;
+      utter.lang = selectedVoice.lang;
+    }
     utter.pitch = gender === 'male' ? 0.85 : 1.12;
     utter.rate = snapshot?.human?.drives?.energy < 0.35 ? 0.9 : 1.03;
     utter.onstart = () => setSpeaking(true);

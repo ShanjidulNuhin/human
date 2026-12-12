@@ -8,6 +8,8 @@
  *     defaults to 1 when no number is mentioned.
  */
 
+import { normalizeUserIntentText } from './languageService.js';
+
 const WMO_WEATHER_CODES = {
   0: 'Clear sky',
   1: 'Mainly clear',
@@ -61,7 +63,7 @@ async function fetchTextWithTimeout(url, timeoutMs = 4500) {
 }
 
 export function extractRequestedCount(text, defaultCount = 1) {
-  const str = String(text || '').trim();
+  const str = normalizeUserIntentText(text);
   const leadMatch = str.match(
     /\b(?:give\s+me|show\s+me|send\s+me|suggest\s+(?:me\s+)?|recommend\s+(?:me\s+)?|tell\s+me|find\s+(?:me\s+)?|get\s+(?:me\s+)?|list|top|best)\s+(\d{1,2})\b/i
   );
@@ -86,10 +88,7 @@ export function extractRequestedCount(text, defaultCount = 1) {
 }
 
 function normalizeCommonTypos(text) {
-  return String(text || '')
-    .replace(/\b(heooro|horor|horro|hororr)\b/gi, 'horror')
-    .replace(/\b(locaton|loaction|locatoin)\b/gi, 'location')
-    .replace(/\b(movis|moives|moveis)\b/gi, 'movies');
+  return normalizeUserIntentText(text);
 }
 
 export function formatToTwoLines(text, maxSentences = 2) {
@@ -161,6 +160,7 @@ export function parseKnowledgeQuery(rawText) {
     )
     .replace(/\b(?:of|for|about|by)\s+(?:movie\s+list|movies?|films?|filmography)\b/i, '')
     .replace(/\b(?:movie\s+list|filmography|locations?|places?|list)\b$/i, '')
+    .replace(/\b(?:give\s+me|show\s+me|tell\s+me|suggest\s+me|recommend\s+me)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[.!?]+$/, '');
@@ -341,17 +341,34 @@ async function queryWikipedia(subject, aspect, count = 1) {
 
   const searchUrl =
     `https://en.wikipedia.org/w/api.php?action=query&list=search` +
-    `&srsearch=${encodeURIComponent(searchTerm)}&srlimit=3&format=json&origin=*`;
+    `&srsearch=${encodeURIComponent(searchTerm)}&srinfo=suggestion&srlimit=3&format=json&origin=*`;
   let searchData = await fetchJsonWithTimeout(searchUrl);
   let topHit = searchData?.query?.search?.[0];
+
+  // If Wikipedia gives a spelling suggestion (e.g. "sadie sinnk" -> "sadie sink"), retry with it
+  const suggestion = searchData?.query?.searchinfo?.suggestion;
+  if (!topHit?.title && suggestion) {
+    const sugUrl =
+      `https://en.wikipedia.org/w/api.php?action=query&list=search` +
+      `&srsearch=${encodeURIComponent(suggestion)}&srlimit=3&format=json&origin=*`;
+    searchData = await fetchJsonWithTimeout(sugUrl);
+    topHit = searchData?.query?.search?.[0];
+  }
 
   // Fallback to base subject if list-prefixed search had no hits
   if (!topHit?.title && searchTerm !== subject) {
     const fallbackUrl =
       `https://en.wikipedia.org/w/api.php?action=query&list=search` +
-      `&srsearch=${encodeURIComponent(subject)}&srlimit=3&format=json&origin=*`;
+      `&srsearch=${encodeURIComponent(subject)}&srinfo=suggestion&srlimit=3&format=json&origin=*`;
     searchData = await fetchJsonWithTimeout(fallbackUrl);
     topHit = searchData?.query?.search?.[0];
+    if (!topHit?.title && searchData?.query?.searchinfo?.suggestion) {
+      const sugFallbackUrl =
+        `https://en.wikipedia.org/w/api.php?action=query&list=search` +
+        `&srsearch=${encodeURIComponent(searchData.query.searchinfo.suggestion)}&srlimit=3&format=json&origin=*`;
+      searchData = await fetchJsonWithTimeout(sugFallbackUrl);
+      topHit = searchData?.query?.search?.[0];
+    }
   }
   if (!topHit?.title) return null;
 

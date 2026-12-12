@@ -15,6 +15,7 @@ import {
 } from '../server/engine/researchService.js';
 import { createZipBuffer, decodeDataImageUri, fetchImageBuffer } from '../server/engine/imageDownload.js';
 import { createServerApp } from '../server/index.js';
+import { extractNumberValue, normalizeUserIntentText } from '../server/engine/languageService.js';
 import { extractRequestedCount, formatToTwoLines, parseKnowledgeQuery } from '../server/engine/knowledgeService.js';
 import { searchImages } from '../server/engine/imageService.js';
 import { BrainAdapter } from '../server/engine/brainAdapter.js';
@@ -485,5 +486,121 @@ test('Image download helpers & REST endpoints support single-image download and 
   } finally {
     agent.stopLoop();
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Spell-mistake tolerance & multilingual understanding work seamlessly across commands and dialogs', async () => {
+  const brain = new BrainAdapter();
+  const stateSnapshot = new HumanStateEngine().getSnapshot();
+  const memories = { episodic: [], semantic: [] };
+
+  // 1. Heavy English spelling mistakes -> still understood cleanly
+  const misspelledImgPlan = brain.heuristicPlan({
+    userMessage: 'gim me 5 sadie sinnk imges',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(misspelledImgPlan.actions[0]?.type, 'fetch_image');
+  assert.equal(misspelledImgPlan.actions[0]?.count, 5);
+  assert.equal(misspelledImgPlan.actions[0]?.query.toLowerCase(), 'sadie sink');
+
+  const misspelledResearchPlan = brain.heuristicPlan({
+    userMessage: 'resarch papper',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(misspelledResearchPlan.confirmResearchHelp, true);
+
+  const misspelledWeatherPlan = brain.heuristicPlan({
+    userMessage: 'whats the wheather in dhaka tody?',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(misspelledWeatherPlan.actions[0]?.type, 'lookup_knowledge');
+  const parsedWx = parseKnowledgeQuery('whats the wheather in dhaka tody?');
+  assert.equal(parsedWx.aspect, 'weather');
+  assert.equal(parsedWx.subject.toLowerCase(), 'dhaka');
+
+  const misspelledListPlan = brain.heuristicPlan({
+    userMessage: 'sugest me 4 heooro moives',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(misspelledListPlan.actions[0]?.type, 'lookup_knowledge');
+  assert.equal(misspelledListPlan.actions[0]?.count, 4);
+
+  // 2. Multilingual inputs (Bangla, Hindi, Spanish, Arabic) + Unicode digits
+  assert.equal(extractNumberValue('৫'), 5);
+  assert.equal(extractNumberValue('five'), 5);
+
+  const banglaImgPlan = brain.heuristicPlan({
+    userMessage: 'সাদিয়া সিংক ৫টি ছবি দাও',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(banglaImgPlan.actions[0]?.type, 'fetch_image');
+  assert.equal(banglaImgPlan.actions[0]?.count, 5);
+
+  const banglishTreePlan = brain.heuristicPlan({
+    userMessage: 'Amake gacher chobi daw',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(banglishTreePlan.actions[0]?.type, 'fetch_image');
+  assert.equal(banglishTreePlan.actions[0]?.query.toLowerCase(), 'tree');
+  assert.equal(banglishTreePlan.actions[0]?.count, 1);
+
+  const terrTypoPlan = brain.heuristicPlan({
+    userMessage: 'want terr image',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(terrTypoPlan.actions[0]?.type, 'fetch_image');
+  assert.equal(terrTypoPlan.actions[0]?.query.toLowerCase(), 'tree');
+
+  const spanishImgPlan = brain.heuristicPlan({
+    userMessage: 'dame 3 fotos de árboles',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(spanishImgPlan.actions[0]?.type, 'fetch_image');
+  assert.equal(spanishImgPlan.actions[0]?.count, 3);
+
+  const arabicResearchPlan = brain.heuristicPlan({
+    userMessage: 'ورقة بحثية',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(arabicResearchPlan.confirmResearchHelp, true);
+
+  const hindiWeatherPlan = brain.heuristicPlan({
+    userMessage: 'दिल्ली मौसम',
+    stateSnapshot,
+    memories,
+  });
+  assert.equal(hindiWeatherPlan.actions[0]?.type, 'lookup_knowledge');
+
+  // 3. Misspelled confirmation ("confrim") & Unicode count ("৫") in HumanAgent research dialog (offline-safe)
+  const prevOffline = process.env.VIEWLIKE_OFFLINE;
+  process.env.VIEWLIKE_OFFLINE = '1';
+  const agent = new HumanAgent();
+  try {
+    await agent.receiveUserMessage('resarch papper');
+    assert.equal(agent.researchDialog?.step, 'confirm_help');
+
+    const conf = await agent.receiveUserMessage('confrim');
+    assert.equal(agent.researchDialog?.step, 'awaiting_topic');
+    assert.ok(conf.reply.text.toLowerCase().includes('topic'));
+
+    await agent.receiveUserMessage('deep learning CNN');
+    assert.equal(agent.researchDialog?.step, 'awaiting_count');
+
+    const cntRes = await agent.receiveUserMessage('৫');
+    assert.equal(cntRes.startedResearch?.count, 5);
+    assert.ok(normalizeUserIntentText('পাঁচ').includes('পাঁচ'));
+  } finally {
+    agent.stopLoop();
+    if (prevOffline === undefined) delete process.env.VIEWLIKE_OFFLINE;
+    else process.env.VIEWLIKE_OFFLINE = prevOffline;
   }
 });
