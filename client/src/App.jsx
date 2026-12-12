@@ -84,6 +84,7 @@ export default function App() {
   const [newNoteForm, setNewNoteForm] = useState({ title: '', body: '' });
   const [lightbox, setLightbox] = useState(null); // { images: [...], index: number } | null
   const [deleteConfirmChatId, setDeleteConfirmChatId] = useState(null);
+  const [downloadingAll, setDownloadingAll] = useState(false);
   const touchStartXRef = useRef(null);
 
   const [brainForm, setBrainForm] = useState({
@@ -387,6 +388,66 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const makeSafeImageName = (title, idx) => {
+    const clean = String(title || `image-${idx + 1}`)
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/\s+/g, '_')
+      .slice(0, 60);
+    return clean || `image-${idx + 1}`;
+  };
+
+  const downloadSingleImage = (img, idx = 0) => {
+    const targetUrl = img?.url || img?.thumbUrl;
+    if (!targetUrl) return;
+    const baseName = makeSafeImageName(img?.title, idx);
+    const a = document.createElement('a');
+    if (targetUrl.startsWith('data:image/')) {
+      a.href = targetUrl;
+      const extMatch = targetUrl.match(/^data:image\/([a-z0-9]+)/i);
+      const ext = extMatch ? (extMatch[1] === 'svg+xml' ? 'svg' : extMatch[1]) : 'png';
+      a.download = `${baseName}.${ext}`;
+    } else {
+      a.href = `/api/image/download?url=${encodeURIComponent(targetUrl)}&filename=${encodeURIComponent(baseName)}`;
+      a.download = baseName;
+    }
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const downloadAllImages = async (images, zipName = 'saide-images') => {
+    if (!Array.isArray(images) || images.length === 0 || downloadingAll) return;
+    if (images.length === 1) {
+      downloadSingleImage(images[0], 0);
+      return;
+    }
+    setDownloadingAll(true);
+    try {
+      const res = await fetch('/api/images/download-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images, zipName }),
+      });
+      if (!res.ok) throw new Error('ZIP download failed');
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `${zipName}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      // Fallback: trigger individual downloads sequentially if ZIP failed
+      images.forEach((img, idx) => {
+        setTimeout(() => downloadSingleImage(img, idx), idx * 180);
+      });
+    } finally {
+      setDownloadingAll(false);
+    }
+  };
+
   const createNote = async (e) => {
     e.preventDefault();
     if (!newNoteForm.title.trim() && !newNoteForm.body.trim()) return;
@@ -428,6 +489,11 @@ export default function App() {
   const drives = human?.drives || {};
   const emotions = human?.emotions || {};
   const modifiers = human?.modifiers || {};
+  const showFrontImages =
+    Array.isArray(snapshot?.frontImages) &&
+    snapshot.frontImages.length > 0 &&
+    human?.activity !== 'typing' &&
+    human?.activity !== 'moving_mouse';
 
   return (
     <div className="app-shell">
@@ -610,15 +676,15 @@ export default function App() {
         </div>
 
         {/* CENTER COLUMN: Live Browser Viewport (with Front Image Pop) & Under-Screen Row */}
-        <div className="col">
-          <div className="card" style={{ padding: 10 }}>
-            <div className="card-header" style={{ marginBottom: 6 }}>
+        <div className="col center-col">
+          <div className="card center-viewport-card" style={{ padding: 10 }}>
+            <div className="card-header sticky-center-head" style={{ marginBottom: 6 }}>
               <span>Live Autonomous Browser Viewport</span>
               <span style={{ color: '#22d3ee' }}>Google Scholar · OpenAlex · Semantic Scholar · arXiv</span>
             </div>
             <form
               onSubmit={startResearch}
-              style={{ display: 'flex', gap: 6, marginBottom: 8 }}
+              className="research-bar sticky-center-head"
             >
               <input
                 value={researchTopic}
@@ -632,7 +698,7 @@ export default function App() {
               </button>
             </form>
 
-            <div className="viewport-stage">
+            <div className={`viewport-stage ${showFrontImages ? 'has-front-images' : ''}`}>
               <BrowserViewport
                 browser={snapshot?.browser}
                 activity={human?.activity}
@@ -641,44 +707,78 @@ export default function App() {
               />
 
               {/* Front Image Pop Showcase (appears right in front after searching/typing/moving mouse) */}
-              {Array.isArray(snapshot?.frontImages) &&
-                snapshot.frontImages.length > 0 &&
-                human?.activity !== 'typing' &&
-                human?.activity !== 'moving_mouse' && (
+              {showFrontImages && (
                   <div className="front-image-pop">
                     <div className="front-image-pop-head">
                       <span>
-                        HD Images ({snapshot.frontImages.length}) — Click any image for Big Screen
+                        HD Images ({snapshot.frontImages.length}) — Click image for Big Screen
                       </span>
-                      <button
-                        type="button"
-                        className="pill-btn"
-                        style={{ padding: '4px 9px', fontSize: 11 }}
-                        onClick={dockFrontImages}
-                      >
-                        Move Under Left
-                      </button>
+                      <div className="front-image-head-actions">
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          style={{ padding: '4px 9px', fontSize: 11 }}
+                          disabled={downloadingAll}
+                          onClick={() => downloadAllImages(snapshot.frontImages, 'saide-hd-images')}
+                          title={
+                            snapshot.frontImages.length > 1
+                              ? 'Download all front images as ZIP'
+                              : 'Download image'
+                          }
+                        >
+                          <Download size={12} />
+                          {downloadingAll
+                            ? 'Zipping...'
+                            : snapshot.frontImages.length > 1
+                              ? 'Download All'
+                              : 'Download'}
+                        </button>
+                        <button
+                          type="button"
+                          className="pill-btn"
+                          style={{ padding: '4px 9px', fontSize: 11 }}
+                          onClick={dockFrontImages}
+                        >
+                          Move Under Left
+                        </button>
+                      </div>
                     </div>
                     <div
                       className={`front-image-grid ${
-                        snapshot.frontImages.length === 1 ? 'single' : ''
+                        snapshot.frontImages.length === 1 ? 'single' : 'multi'
                       }`}
                     >
                       {snapshot.frontImages.map((img, idx) => (
-                        <button
-                          key={`front-img-${idx}`}
-                          type="button"
-                          className="front-image-card"
-                          onClick={() => openLightboxFromGallery(snapshot.frontImages, idx)}
-                          title="Click to view in big screen"
-                        >
-                          <img
-                            src={img.thumbUrl || img.url}
-                            alt={img.title || 'Image'}
-                            className="front-image-el"
-                          />
-                          <span className="front-image-caption">{img.title}</span>
-                        </button>
+                        <div key={`front-img-${idx}`} className="front-image-card">
+                          <button
+                            type="button"
+                            className="front-image-trigger"
+                            onClick={() => openLightboxFromGallery(snapshot.frontImages, idx)}
+                            title="Click to view in big screen"
+                          >
+                            <div className="front-image-frame">
+                              <img
+                                src={img.thumbUrl || img.url}
+                                alt={img.title || 'Image'}
+                                className="front-image-el"
+                              />
+                            </div>
+                          </button>
+                          <div className="front-image-footer">
+                            <span className="front-image-caption" title={img.title || 'Image'}>
+                              {img.title || `Image ${idx + 1}`}
+                            </span>
+                            <button
+                              type="button"
+                              className="image-dl-btn"
+                              onClick={() => downloadSingleImage(img, idx)}
+                              title="Download this image"
+                              aria-label={`Download ${img.title || `Image ${idx + 1}`}`}
+                            >
+                              <Download size={12} />
+                            </button>
+                          </div>
+                        </div>
                       ))}
                     </div>
                   </div>
@@ -692,22 +792,43 @@ export default function App() {
               <div className="card docked-images-card">
                 <div className="card-header" style={{ marginBottom: 6 }}>
                   <span>Previous Images ({snapshot.dockedImages.length})</span>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ padding: '2px 7px', fontSize: 10 }}
+                    disabled={downloadingAll}
+                    onClick={() => downloadAllImages(snapshot.dockedImages, 'saide-previous-images')}
+                    title="Download all previous images"
+                  >
+                    <Download size={11} />
+                    {snapshot.dockedImages.length > 1 ? 'All' : 'Save'}
+                  </button>
                 </div>
-                <div className="docked-images-grid scroll-y">
+                <div className="docked-images-grid">
                   {snapshot.dockedImages.map((img, idx) => (
-                    <button
-                      key={`dock-img-${idx}`}
-                      type="button"
-                      className="docked-image-btn"
-                      onClick={() => openLightboxFromGallery(snapshot.dockedImages, idx)}
-                      title={img.title || 'Click to view in big screen'}
-                    >
-                      <img
-                        src={img.thumbUrl || img.url}
-                        alt={img.title || 'Previous image'}
-                        className="docked-image-thumb"
-                      />
-                    </button>
+                    <div key={`dock-img-${idx}`} className="docked-image-item">
+                      <button
+                        type="button"
+                        className="docked-image-btn"
+                        onClick={() => openLightboxFromGallery(snapshot.dockedImages, idx)}
+                        title={img.title || 'Click to view in big screen'}
+                      >
+                        <img
+                          src={img.thumbUrl || img.url}
+                          alt={img.title || 'Previous image'}
+                          className="docked-image-thumb"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        className="docked-dl-btn"
+                        onClick={() => downloadSingleImage(img, idx)}
+                        title="Download this image"
+                        aria-label={`Download ${img.title || `Previous image ${idx + 1}`}`}
+                      >
+                        <Download size={11} />
+                      </button>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -736,8 +857,8 @@ export default function App() {
         </div>
 
         {/* RIGHT COLUMN: Chat, Memory Inspector, Brain Settings */}
-        <div className="col">
-          <div className="card" style={{ flex: 1 }}>
+        <div className="col right-col">
+          <div className="card right-col-card" style={{ flex: 1 }}>
             <div className="tab-strip">
               <button
                 className={`tab-chip ${rightTab === 'chat' ? 'active' : ''}`}
@@ -1181,14 +1302,35 @@ export default function App() {
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  onClick={() => setLightbox(null)}
-                  aria-label="Close big screen image"
-                >
-                  <X size={15} /> Close
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => downloadSingleImage(activeImg, lightbox.index)}
+                    aria-label="Download current image"
+                  >
+                    <Download size={14} /> Download
+                  </button>
+                  {total > 1 && (
+                    <button
+                      type="button"
+                      className="pill-btn"
+                      disabled={downloadingAll}
+                      onClick={() => downloadAllImages(lightbox.images, 'saide-gallery')}
+                      aria-label="Download all images"
+                    >
+                      <Download size={14} /> {downloadingAll ? 'Zipping...' : `Download All (${total})`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => setLightbox(null)}
+                    aria-label="Close big screen image"
+                  >
+                    <X size={15} /> Close
+                  </button>
+                </div>
               </div>
 
               <div

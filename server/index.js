@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { HumanAgent } from './engine/humanAgent.js';
+import { createZipBuffer, fetchImageBuffer, sanitizeFilename } from './engine/imageDownload.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -11,7 +12,7 @@ const dataDir = path.join(rootDir, 'data');
 
 export function createServerApp() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   const agent = new HumanAgent({ dataDir });
   agent.startLoop();
@@ -166,6 +167,69 @@ export function createServerApp() {
   app.post('/api/images/dock', (_req, res) => {
     agent.dockFrontImagesToLeft();
     res.json({ frontImages: agent.frontImages, dockedImages: agent.dockedImages });
+  });
+
+  app.get('/api/image/download', async (req, res) => {
+    try {
+      const targetUrl = req.query.url;
+      const requestedName = req.query.filename || 'image';
+      if (!targetUrl) {
+        return res.status(400).json({ error: 'url is required' });
+      }
+      const { buffer, contentType, ext } = await fetchImageBuffer(String(targetUrl));
+      const base = sanitizeFilename(requestedName, 'image').replace(/\.(jpg|jpeg|png|webp|gif|svg|bmp|avif)$/i, '');
+      const filename = `${base}${ext}`;
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(buffer);
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Could not download image' });
+    }
+  });
+
+  app.post('/api/images/download-zip', async (req, res) => {
+    try {
+      const { images, zipName } = req.body || {};
+      if (!Array.isArray(images) || images.length === 0) {
+        return res.status(400).json({ error: 'images array is required' });
+      }
+
+      const settled = await Promise.allSettled(
+        images.slice(0, 30).map(async (item, idx) => {
+          const srcUrl = typeof item === 'string' ? item : item?.url || item?.thumbUrl;
+          if (!srcUrl) throw new Error('Missing URL');
+          const { buffer, ext } = await fetchImageBuffer(srcUrl);
+          const rawTitle = typeof item === 'object' ? item?.title : '';
+          const base = sanitizeFilename(rawTitle, `image_${idx + 1}`).replace(
+            /\.(jpg|jpeg|png|webp|gif|svg|bmp|avif)$/i,
+            '',
+          );
+          const indexPrefix = String(idx + 1).padStart(2, '0');
+          return {
+            name: `${indexPrefix}_${base}${ext}`,
+            buffer,
+          };
+        }),
+      );
+
+      const files = settled
+        .filter((r) => r.status === 'fulfilled')
+        .map((r) => r.value);
+
+      if (files.length === 0) {
+        return res.status(400).json({ error: 'Failed to download any of the requested images' });
+      }
+
+      const zipBuffer = createZipBuffer(files);
+      const safeZip = `${sanitizeFilename(zipName || 'saide-images', 'saide-images').replace(/\.zip$/i, '')}.zip`;
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeZip}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(zipBuffer);
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Failed to package images' });
+    }
   });
 
   app.post('/api/research', async (req, res) => {

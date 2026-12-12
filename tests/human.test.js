@@ -13,6 +13,8 @@ import {
   extractStructuredResearchFields,
   searchAcademicPapers,
 } from '../server/engine/researchService.js';
+import { createZipBuffer, decodeDataImageUri, fetchImageBuffer } from '../server/engine/imageDownload.js';
+import { createServerApp } from '../server/index.js';
 import { extractRequestedCount, formatToTwoLines, parseKnowledgeQuery } from '../server/engine/knowledgeService.js';
 import { searchImages } from '../server/engine/imageService.js';
 import { BrainAdapter } from '../server/engine/brainAdapter.js';
@@ -428,4 +430,60 @@ test('Multi-chat isolation: creating new chat and deleting a chat removes only t
   assert.equal(agent.browser.notes.some((n) => n.title === 'Chat 2 Note'), false);
 
   agent.stopLoop();
+});
+
+test('Image download helpers & REST endpoints support single-image download and ZIP batch download', async () => {
+  const svgUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#22d3ee"/></svg>',
+  )}`;
+  const decoded = decodeDataImageUri(svgUri);
+  assert.equal(decoded.contentType, 'image/svg+xml');
+  assert.equal(decoded.ext, '.svg');
+  assert.ok(decoded.buffer.toString('utf8').includes('<svg'));
+
+  await assert.rejects(() => fetchImageBuffer('ftp://example.com/test.png'), /http\(s\)|data:image/i);
+
+  const zipBuf = createZipBuffer([
+    { name: '01_sample.svg', buffer: decoded.buffer },
+    { name: '02_second.txt', buffer: Buffer.from('hello') },
+  ]);
+  assert.equal(zipBuf.subarray(0, 4).toString('binary'), 'PK\x03\x04');
+  assert.ok(zipBuf.includes(Buffer.from('01_sample.svg')));
+  assert.ok(zipBuf.includes(Buffer.from('02_second.txt')));
+
+  const { app, agent } = createServerApp();
+  const server = app.listen(0);
+  const { port } = server.address();
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const singleRes = await fetch(
+      `${base}/api/image/download?url=${encodeURIComponent(svgUri)}&filename=tree_photo`,
+    );
+    assert.equal(singleRes.status, 200);
+    assert.match(singleRes.headers.get('content-disposition') || '', /attachment; filename="tree_photo\.svg"/);
+    const singleBody = await singleRes.text();
+    assert.ok(singleBody.includes('<svg'));
+
+    const zipRes = await fetch(`${base}/api/images/download-zip`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        zipName: 'tree-pack',
+        images: [
+          { title: 'Tree One', url: svgUri },
+          { title: 'Tree Two', url: svgUri },
+        ],
+      }),
+    });
+    assert.equal(zipRes.status, 200);
+    assert.equal(zipRes.headers.get('content-type'), 'application/zip');
+    assert.match(zipRes.headers.get('content-disposition') || '', /attachment; filename="tree-pack\.zip"/);
+    const zipArrayBuf = Buffer.from(await zipRes.arrayBuffer());
+    assert.equal(zipArrayBuf.subarray(0, 4).toString('binary'), 'PK\x03\x04');
+    assert.ok(zipArrayBuf.includes(Buffer.from('01_Tree_One.svg')));
+    assert.ok(zipArrayBuf.includes(Buffer.from('02_Tree_Two.svg')));
+  } finally {
+    agent.stopLoop();
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
